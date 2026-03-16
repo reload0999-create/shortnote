@@ -1,3 +1,41 @@
+// --- App Configuration & Firebase Setup ---
+const firebaseConfig = {
+    apiKey: "YOUR_API_KEY",
+    authDomain: "YOUR_PROJECT_ID.firebaseapp.com",
+    projectId: "YOUR_PROJECT_ID",
+    storageBucket: "YOUR_PROJECT_ID.appspot.com",
+    messagingSenderId: "YOUR_SENDER_ID",
+    appId: "YOUR_APP_ID"
+};
+
+// Initialize Firebase safely
+let auth = null;
+let fs = null;
+
+try {
+    if (firebaseConfig.apiKey !== "YOUR_API_KEY") {
+        firebase.initializeApp(firebaseConfig);
+        auth = firebase.auth();
+        fs = firebase.firestore();
+    } else {
+        console.warn("Firebase not configured. Using LocalStorage fallback for demo.");
+    }
+} catch (err) {
+    console.error("Firebase initialization failed:", err);
+}
+
+// Admin Credentials (Change these for your security)
+const DEFAULT_ADMIN_EMAIL = "admin@shortnote.com";
+const DEFAULT_ADMIN_PASS = "admin123";
+
+function getAdminCredentials() {
+    const savedPass = localStorage.getItem('shortnote_admin_pass');
+    return {
+        email: DEFAULT_ADMIN_EMAIL,
+        password: savedPass || DEFAULT_ADMIN_PASS
+    };
+}
+
 // 1. Initialize Dexie Database
 const db = new Dexie("StudentNotesDB");
 db.version(1).stores({
@@ -35,6 +73,28 @@ const voiceBtn = document.getElementById('voiceBtn');
 const voiceLang = document.getElementById('voiceLang');
 const filterSearch = document.getElementById('filterSearch');
 
+const scanBtn = document.getElementById('scanBtn');
+const cameraInput = document.getElementById('cameraInput');
+const scanModal = document.getElementById('scanModal');
+const scanProgress = document.getElementById('scanProgress');
+const scanStatusText = document.getElementById('scanStatusText');
+const scanLang = document.getElementById('scanLang');
+
+// Auth DOM Elements
+const authScreen = document.getElementById('authScreen');
+const appContainer = document.getElementById('appContainer');
+const loginForm = document.getElementById('loginForm');
+const loginUsername = document.getElementById('loginUsername');
+const loginPassword = document.getElementById('loginPassword');
+const adminBtn = document.getElementById('adminBtn');
+const adminModal = document.getElementById('adminModal');
+const addUserForm = document.getElementById('addUserForm');
+const userTableBody = document.getElementById('userTableBody');
+const userCountBadge = document.getElementById('userCountBadge');
+const logoutBtn = document.getElementById('logoutBtn');
+const changeAdminPassForm = document.getElementById('changeAdminPassForm');
+const adminNewPass = document.getElementById('adminNewPass');
+
 let studyChart = null;
 let isRecording = false;
 
@@ -51,6 +111,47 @@ const quotes = [
 
 // 2. Initialize App
 document.addEventListener('DOMContentLoaded', () => {
+    // Check Auth State
+    if (auth) {
+        auth.onAuthStateChanged((user) => {
+            if (user) {
+                setupApp(user);
+            } else {
+                showLogin();
+            }
+        });
+    } else {
+        // No Firebase - allow demo login
+        console.log("Running in Demo Mode");
+    }
+
+    // Login Form Listener
+    loginForm.addEventListener('submit', handleLogin);
+    
+    // Admin Panel Listeners
+    adminBtn.addEventListener('click', openAdminModal);
+    logoutBtn.addEventListener('click', () => {
+        if (auth) auth.signOut();
+        location.reload();
+    });
+    addUserForm.addEventListener('submit', handleAddUser);
+    if (changeAdminPassForm) {
+        changeAdminPassForm.addEventListener('submit', handleChangeAdminPass);
+    }
+});
+
+function setupApp(user) {
+    authScreen.classList.add('hidden');
+    appContainer.classList.remove('hidden');
+
+    // Show Admin Button if it's the admin
+    const adminCreds = getAdminCredentials();
+    if (user.email === adminCreds.email) {
+        adminBtn.classList.remove('hidden');
+    } else {
+        adminBtn.classList.add('hidden');
+    }
+
     // Set default date to today
     const today = new Date().toISOString().split('T')[0];
     noteDateInput.value = today;
@@ -80,6 +181,10 @@ document.addEventListener('DOMContentLoaded', () => {
     // Voice Typing Listener
     voiceBtn.addEventListener('click', startVoiceTyping);
 
+    // AI Scan Listener
+    scanBtn.addEventListener('click', () => cameraInput.click());
+    cameraInput.addEventListener('change', handleImageScan);
+
     // Register Service Worker for PWA
     if ('serviceWorker' in navigator) {
         window.addEventListener('load', () => {
@@ -88,7 +193,7 @@ document.addEventListener('DOMContentLoaded', () => {
                 .catch(err => console.log(`Service Worker: Error: ${err}`));
         });
     }
-});
+}
 
 // 3. Save / Update Note
 noteForm.addEventListener('submit', async (e) => {
@@ -219,9 +324,10 @@ async function editNote(id) {
     noteIdInput.value = note.id;
     noteDateInput.value = note.date;
     
-    // Check if subject is standard or custom
-    const standardSubjects = ["Mathematics", "Science", "Sinhala", "English", "History", "Buddhism", "Geography", "ICT", "Art"];
-    if (standardSubjects.includes(note.subject)) {
+    // Check if subject exists in the dropdown options
+    const subjectOptions = Array.from(noteSubjectInput.options).map(opt => opt.value);
+    
+    if (subjectOptions.includes(note.subject) && note.subject !== 'Other' && note.subject !== '') {
         noteSubjectInput.value = note.subject;
         customSubjectGroup.classList.add('hidden');
         customSubjectInput.value = '';
@@ -402,7 +508,7 @@ async function exportToPDF() {
     doc.setFontSize(10);
     doc.setFont("helvetica", "normal");
     doc.setTextColor(200, 210, 230);
-    doc.text("PREMIUM STUDY LOG & DAILY SUMMARY", margin, 32);
+    doc.text("PREMIUM STUDY LOG  |  Created by DIYANA", margin, 32);
 
     // Meta Stats Header
     doc.setFontSize(9);
@@ -416,18 +522,22 @@ async function exportToPDF() {
     notes.sort((a, b) => new Date(b.date) - new Date(a.date)).forEach((note, index) => {
         // Define Subject Colors for PDF
         const subjectColors = {
-            'Mathematics': [99, 102, 241], // Indigo
-            'Science': [16, 185, 129],    // Emerald
-            'Sinhala': [245, 158, 11],     // Amber
-            'English': [139, 92, 246],    // Violet
-            'History': [249, 115, 22],    // Orange
-            'Buddhism': [217, 70, 239],   // Fuchsia
-            'Geography': [3, 169, 244],   // Light Blue
-            'ICT': [6, 182, 212],         // Cyan
-            'Art': [100, 116, 139],       // Slate
-            'Other': [244, 63, 94]        // Rose
+            'ගණිතය': [99, 102, 241],
+            'විද්යාව': [16, 185, 129],
+            'සිංහල': [245, 158, 11],
+            'ඉතිහාසය': [249, 115, 22],
+            'ඉංග්රීසි': [139, 92, 246],
+            'A/L': [30, 41, 59],
+            'Tech': [6, 182, 212]
         };
-        const color = subjectColors[note.subject] || subjectColors['Other'];
+        
+        let color = [100, 116, 139]; // Default Slate
+        for (const key in subjectColors) {
+            if (note.subject.includes(key)) {
+                color = subjectColors[key];
+                break;
+            }
+        }
 
         // Prepare content
         doc.setFont("helvetica", "bold");
@@ -495,7 +605,7 @@ function drawFooter(doc, pageWidth, pageHeight) {
     
     doc.setFontSize(8);
     doc.setTextColor(148, 163, 184); // Slate 400
-    doc.text(`Short Note App  |  Page ${currPage}  |  Keep Learning!`, pageWidth / 2, pageHeight - 10, { align: 'center' });
+    doc.text(`Short Note App  |  Created by DIYANA  |  Page ${currPage}`, pageWidth / 2, pageHeight - 10, { align: 'center' });
     
     // Bottom Accent line
     doc.setFillColor(241, 245, 249);
@@ -563,4 +673,275 @@ function startVoiceTyping() {
 function resetVoiceBtn() {
     voiceBtn.classList.remove('recording-active');
     voiceBtn.innerHTML = '<i class="fas fa-microphone"></i>';
+}
+
+// 13. AI OCR (Image to Text)
+async function handleImageScan(event) {
+    const file = event.target.files[0];
+    if (!file) return;
+
+    // Show Scan Modal
+    scanModal.classList.remove('hidden');
+    scanProgress.style.width = '0%';
+    const selectedLang = scanLang.value;
+    scanStatusText.textContent = `Initializing AI for ${scanLang.options[scanLang.selectedIndex].text}...`;
+
+    try {
+        const worker = await Tesseract.createWorker(selectedLang, 1, {
+            logger: m => {
+                if (m.status === 'recognizing text') {
+                    const progress = Math.round(m.progress * 100);
+                    scanProgress.style.width = `${progress}%`;
+                    scanStatusText.textContent = `Analyzing ${selectedLang.toUpperCase()}: ${progress}%`;
+                }
+            }
+        });
+
+        const { data: { text } } = await worker.recognize(file);
+        await worker.terminate();
+
+        if (text && text.trim().length > 0) {
+            noteContentInput.value += (noteContentInput.value ? '\n\n' : '') + text.trim();
+            showToast('AI Scan successful!', 'success');
+        } else {
+            showToast('Could not find any clear text in the image.', 'error');
+        }
+
+    } catch (error) {
+        console.error("OCR Error:", error);
+        showToast('AI Scanning failed. Check internet.', 'error');
+    } finally {
+        closeScanModal();
+        cameraInput.value = ''; // Reset input
+    }
+}
+
+function closeScanModal() {
+    scanModal.classList.add('hidden');
+}
+
+// --- Authentication & Admin Logic ---
+
+async function handleLogin(e) {
+    e.preventDefault();
+    const btn = document.getElementById('loginBtn');
+    const inputVal = loginUsername.value.trim();
+    const password = loginPassword.value;
+
+    btn.disabled = true;
+    btn.innerHTML = '<i class="fas fa-spinner fa-spin"></i> Authenticating...';
+
+    // 1. MASTER ADMIN BYPASS
+    const adminCreds = getAdminCredentials();
+    if (inputVal === adminCreds.email || inputVal === "admin") {
+        if (password === adminCreds.password) {
+            showToast('Admin Logged In', 'info');
+            setupApp({ email: adminCreds.email, displayName: 'Master Admin' });
+            return;
+        }
+    }
+
+    // 2. CHECK STORED USERS (Firestore or LocalStorage)
+    try {
+        let studentUser = null;
+        if (fs) {
+            // Check Firestore
+            const userRef = fs.collection('users_list').doc(inputVal);
+            const doc = await userRef.get();
+            if (doc.exists && doc.data().password === password) {
+                studentUser = doc.data();
+            }
+        } else {
+            // Check LocalStorage
+            const localUsers = JSON.parse(localStorage.getItem('shortnote_users') || '[]');
+            studentUser = localUsers.find(u => u.username === inputVal && u.password === password);
+        }
+
+        if (studentUser) {
+            showToast(`Welcome, ${studentUser.username}!`, 'success');
+            setupApp({ email: studentUser.email, displayName: studentUser.username });
+            return;
+        }
+
+        // 3. FALLBACK TO FIREBASE AUTH (if configured)
+        if (auth) {
+            const email = inputVal.includes('@') ? inputVal : `${inputVal}@student.com`;
+            await auth.signInWithEmailAndPassword(email, password);
+            showToast('Login Successful!', 'success');
+            return;
+        }
+
+        throw new Error("Invalid credentials");
+
+    } catch (error) {
+        console.error("Login Error:", error);
+        showToast('Invalid Username or Password.', 'error');
+        btn.disabled = false;
+        btn.innerHTML = '<i class="fas fa-sign-in-alt"></i> Access App';
+    }
+}
+
+function showLogin() {
+    authScreen.classList.remove('hidden');
+    appContainer.classList.add('hidden');
+    adminBtn.classList.add('hidden');
+}
+
+function openAdminModal() {
+    adminModal.classList.remove('hidden');
+    fetchUsers();
+}
+
+function closeAdminModal() {
+    adminModal.classList.add('hidden');
+}
+
+async function handleAddUser(e) {
+    e.preventDefault();
+    console.log("Add User Triggered");
+    
+    const username = document.getElementById('newUsername').value;
+    const email = document.getElementById('newEmail').value || `${username}@student.com`;
+    const password = document.getElementById('newPassword').value;
+
+    if (password.length < 6) {
+        showToast('Password must be at least 6 characters.', 'error');
+        return;
+    }
+
+    const userData = {
+        username: username,
+        email: email,
+        password: password,
+        createdAt: new Date().toISOString(),
+        isActive: true
+    };
+
+    try {
+        if (fs) {
+            // Use Firebase
+            const userRef = fs.collection('users_list').doc(username);
+            const doc = await userRef.get();
+            if (doc.exists) {
+                showToast('Username already exists!', 'error');
+                return;
+            }
+            await userRef.set({
+                ...userData,
+                createdAt: firebase.firestore.FieldValue.serverTimestamp()
+            });
+            showToast('Student added to Cloud!', 'success');
+        } else {
+            // Use LocalStorage Fallback
+            let localUsers = JSON.parse(localStorage.getItem('shortnote_users') || '[]');
+            if (localUsers.find(u => u.username === username)) {
+                showToast('Username already exists (Demo)!', 'error');
+                return;
+            }
+            localUsers.push(userData);
+            localStorage.setItem('shortnote_users', JSON.stringify(localUsers));
+            showToast('Student added (Demo Mode)!', 'success');
+        }
+
+        addUserForm.reset();
+        fetchUsers();
+
+    } catch (error) {
+        console.error("Error adding user:", error);
+        showToast('Failed to save student.', 'error');
+    }
+}
+
+async function fetchUsers() {
+    userTableBody.innerHTML = '<tr><td colspan="4" class="py-10 text-center text-slate-400">Loading directory...</td></tr>';
+    
+    try {
+        let users = [];
+        if (fs) {
+            const snapshot = await fs.collection('users_list').orderBy('createdAt', 'desc').get();
+            snapshot.forEach(doc => users.push({ id: doc.id, ...doc.data() }));
+        } else {
+            users = JSON.parse(localStorage.getItem('shortnote_users') || '[]');
+            users.sort((a, b) => new Date(b.createdAt) - new Date(a.createdAt));
+        }
+
+        userTableBody.innerHTML = '';
+        userCountBadge.textContent = `${users.length} Students`;
+
+        if (users.length === 0) {
+            userTableBody.innerHTML = '<tr><td colspan="4" class="py-10 text-center text-slate-400">No students yet.</td></tr>';
+            return;
+        }
+
+        users.forEach(data => {
+            const row = document.createElement('tr');
+            row.className = "border-b border-slate-50 hover:bg-slate-50 transition-colors";
+            row.innerHTML = `
+                <td class="py-4 font-bold text-slate-700">${data.username}</td>
+                <td class="py-4">
+                    <code class="bg-slate-100 px-2 py-1 rounded text-indigo-600 font-mono">${data.password}</code>
+                </td>
+                <td class="py-4 text-center">
+                    <span class="px-2 py-1 text-[10px] font-bold rounded-full ${data.isActive ? 'bg-emerald-100 text-emerald-700' : 'bg-slate-100 text-slate-500'}">
+                        ${data.isActive ? 'ACTIVE' : 'INACTIVE'}
+                    </span>
+                </td>
+                <td class="py-4 text-right">
+                    <button onclick="deleteUser('${data.username || data.id}')" class="text-slate-300 hover:text-rose-500 transition-colors">
+                        <i class="fas fa-trash-alt"></i>
+                    </button>
+                </td>
+            `;
+            userTableBody.appendChild(row);
+        });
+    } catch (error) {
+        console.error("Error fetching users:", error);
+        userTableBody.innerHTML = '<tr><td colspan="4" class="py-10 text-center text-rose-500">Error loading directory.</td></tr>';
+    }
+}
+
+async function deleteUser(id) {
+    if (confirm(`Remove student ${id}?`)) {
+        try {
+            if (fs) {
+                await fs.collection('users_list').doc(id).delete();
+            } else {
+                let localUsers = JSON.parse(localStorage.getItem('shortnote_users') || '[]');
+                localUsers = localUsers.filter(u => u.username !== id);
+                localStorage.setItem('shortnote_users', JSON.stringify(localUsers));
+            }
+            showToast('Student removed.', 'info');
+            fetchUsers();
+        } catch (error) {
+            showToast('Delete failed.', 'error');
+        }
+    }
+}
+
+async function handleChangeAdminPass(e) {
+    e.preventDefault();
+    const newPass = adminNewPass.value;
+
+    if (newPass.length < 6) {
+        showToast('Security Key must be at least 6 characters.', 'error');
+        return;
+    }
+
+    try {
+        if (fs) {
+            // Also save to Firestore if available for cross-device admin sync
+            await fs.collection('settings').doc('admin_config').set({
+                admin_password: newPass,
+                updatedAt: firebase.firestore.FieldValue.serverTimestamp()
+            });
+        }
+        
+        localStorage.setItem('shortnote_admin_pass', newPass);
+        showToast('Admin Security Key updated!', 'success');
+        changeAdminPassForm.reset();
+        
+    } catch (error) {
+        console.error("Error updating admin pass:", error);
+        showToast('Failed to update Admin Key.', 'error');
+    }
 }
